@@ -21,7 +21,9 @@ public class AARService {
 	final int lineType = opencv_imgproc.LINE_8;
     private FPSCounter fpsCounter;
 	
-	public char[][] generateAsciiArt(Mat image) {
+	public char[][] generateAsciiArt(Mat image, int min, int max) {
+		char[] loopupTable = buildLut(min, max);
+
 		int rows = image.rows();
 		int cols = image.cols();
 		char[][] ascii = new char[rows][cols];
@@ -29,11 +31,23 @@ public class AARService {
 			org.bytedeco.javacpp.BytePointer row = image.ptr(y);
 			for (int x = 0; x < cols; x++) {
 				int pixelValue = row.get(x) & 0xFF;
-				int gradientIndex = (pixelValue * (GRADIENT_ARRAY.length - 1)) / 255;
-				ascii[y][x] = GRADIENT_ARRAY[gradientIndex];
+				pixelValue = clamp(pixelValue, min, max);
+				ascii[y][x] = loopupTable[pixelValue];
 			}
 		}
 		return ascii;
+	}
+	char[] buildLut(int lo, int hi) {
+		int N = GRADIENT_ARRAY.length;
+		if (hi <= lo) { lo = 0; hi = 255; }          // degenerate guard
+		char[] lut = new char[256];
+		for (int p = 0; p < 256; p++) {
+			int t = Math.max(lo, Math.min(hi, p));    // clamp
+			int stretched = (t - lo) * 255 / (hi - lo);  // 0..255
+			int idx = (stretched * N) / 256;          // 0..N-1, proportional
+			lut[p] = GRADIENT_ARRAY[idx];
+		}
+		return lut;
 	}
 
 	private byte[][] createGlyphCache(int diffScale) {
@@ -77,11 +91,13 @@ public class AARService {
 		if(!fpsToggle) {fpsCounter = new FPSCounter();}
     	
 		while(!camera.read(frame)) continue;
+		opencv_imgproc.cvtColor(frame, grayFrame, opencv_imgproc.COLOR_BGR2GRAY);
+		int[] brightnessThreshold = findStretchBounds(convertPrimitive(grayFrame), 0.005f);
 	    
     	while(camera.read(frame) && !frame.empty()) {
     		opencv_imgproc.cvtColor(frame, grayFrame, opencv_imgproc.COLOR_BGR2GRAY);
     		opencv_imgproc.resize(grayFrame, resizedFrame, new Size(scale_x, scale_y));
-    		char[][] result = generateAsciiArt(resizedFrame);
+    		char[][] result = generateAsciiArt(resizedFrame, brightnessThreshold[0], brightnessThreshold[1]);
 	    		renderAsciiFrame(result, diffScale, displayWidth, glyphCache, framePixels, display);
 			if(!fpsToggle) {
 				double fps = fpsCounter.getFPS(System.nanoTime());
@@ -105,6 +121,8 @@ public class AARService {
     	Mat resizedFrame = new Mat();
     	
     	while(!camera.read(frame)) continue;
+		opencv_imgproc.cvtColor(frame, grayFrame, opencv_imgproc.COLOR_BGR2GRAY);
+		int[] brightnessThreshold = findStretchBounds(convertPrimitive(grayFrame), 0.005f);
 	    int count = 0;
     	while(camera.read(frame) && !frame.empty()) {
     		opencv_imgproc.cvtColor(frame, grayFrame, opencv_imgproc.COLOR_BGR2GRAY);
@@ -112,7 +130,7 @@ public class AARService {
         	Mat display = new Mat(100, 200, opencv_core.CV_8UC1, new Scalar(0,0,0,0));
         	opencv_imgproc.putText(display, "Press any key to stop video processing", new Point(0, 24), 1, 1, new Scalar(255,255,255,0));
         	opencv_imgproc.putText(display, "frames processed {"+count+"}", new Point(0, 12), 1, 1, new Scalar(255,255,255,0));
-    		char[][] result = generateAsciiArt(resizedFrame);
+    		char[][] result = generateAsciiArt(resizedFrame, brightnessThreshold[0], brightnessThreshold[1]);
     		response.add(result);
     		opencv_highgui.imshow("ascii_stream", display);
     		x = opencv_highgui.waitKey(1);
@@ -144,4 +162,58 @@ public class AARService {
     	opencv_highgui.destroyWindow("ascii_stream");
 		display.close();
     }
+
+    private static int clamp(long value, int min, int max) {
+        if (min > max) {
+            throw new IllegalArgumentException(min + " > " + max);
+        }
+        return (int) Math.min(max, Math.max(value, min));
+    }
+	private int[][] convertPrimitive(Mat image) {
+		int rows = image.rows();
+		int cols = image.cols();
+
+		int[][] res = new int[rows][cols];
+
+		for (int y = 0; y < rows; y++) {
+			org.bytedeco.javacpp.BytePointer row = image.ptr(y);
+			for (int x = 0; x < cols; x++) {
+				res[y][x] = row.get(x) & 0xFF;
+			}
+		}
+		return res;
+	}
+	/**
+	 * Returns {minValue, maxValue} on 0..255 scale for a linear contrast stretch.
+	 * clipFraction e.g. 0.005 = ignore 0.5% of pixels at each end.
+	 */
+	private static int[] findStretchBounds(int[][] value_graph, float clipFraction) {
+		int H = value_graph.length;
+		int W = value_graph[0].length;
+		int total = W * H;
+
+		int[] hist = new int[256];
+		for (int y = 0; y < H; y++)
+			for (int x = 0; x < W; x++) {
+				int v = (int) (value_graph[y][x]);
+				hist[Math.max(0, Math.min(255, v))]++;
+			}
+
+		int cut = Math.max(1, (int) (total * clipFraction));
+
+		int cum = 0, lo = 0;
+		for (int i = 0; i < 256; i++) {
+			cum += hist[i];
+			if (cum > cut) { lo = i; break; }
+		}
+
+		cum = 0; int hi = 255;
+		for (int i = 255; i >= 0; i--) {
+			cum += hist[i];
+			if (cum > cut) { hi = i; break; }
+		}
+
+		if (hi <= lo) { lo = 0; hi = 255; }
+		return new int[] { lo, hi };
+	}
 }
