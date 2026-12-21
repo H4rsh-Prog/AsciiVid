@@ -51,6 +51,9 @@ public class AARService {
 	}
 
 	private byte[][] createGlyphCache(int diffScale) {
+		if(diffScale<=0) {
+			throw new IllegalArgumentException("'diffscale' cannot be non negative integer");
+		}
 		byte[][] glyphCache = new byte[128][];
 		for (char character : GRADIENT_ARRAY) {
 			Mat glyph = new Mat(diffScale, diffScale, opencv_core.CV_8UC1, new Scalar(0, 0, 0, 0));
